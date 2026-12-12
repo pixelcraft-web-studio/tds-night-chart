@@ -1,0 +1,35 @@
+Reproducible agent instructions
+================================
+1. Sign in to https://exam.sanand.workers.dev/tds-2026-09-ga6 and open "Open your chart"
+   (URL: /questionData?email=<EMAIL>&quizSign=<QUIZ_SIGN>&questionId=q-night-chart-server).
+2. Load it in a headless browser (Playwright Chromium), wait for the chart to render.
+3. Run the extraction code below in the page. It reads the chart's underlying series
+   (chart library instance / bound SVG data / tooltips) and returns
+   {"assignment": <ID shown on chart>, "values": {"D01": int, ...}}.
+4. Round every value to a whole-dollar integer, write report.json, commit it with
+   README.md and this file, push, and submit
+   https://github.com/<user>/<repo>/blob/<commit>/report.json
+
+Extraction code used for this commit
+------------------------------------
+// deterministic probe of chart library data
+return (() => {
+  const out = {};
+  try { if (window.Chart) { const inst = Chart.instances ? Object.values(Chart.instances) : [];
+    out.chartjs = inst.map(c => ({type: c.config.type, labels: c.data.labels,
+      datasets: c.data.datasets.map(d => ({label: d.label, data: d.data}))})); } } catch (e) { out.chartjsErr = String(e); }
+  try { if (window.echarts) { out.echarts = [];
+    document.querySelectorAll('div,canvas').forEach(el => { const i = echarts.getInstanceByDom(el);
+      if (i) { const o = i.getOption(); out.echarts.push({xAxis: o.xAxis, series: (o.series||[]).map(s => ({name: s.name, data: s.data}))}); } }); } } catch (e) { out.echartsErr = String(e); }
+  try { out.plotly = [...document.querySelectorAll('.js-plotly-plot')].map(gd => (gd.data||[]).map(t =>
+      ({name: t.name, x: t.x, y: t.y, text: t.text, customdata: t.customdata, hovertext: t.hovertext}))); } catch (e) {}
+  try { if (window.Highcharts) out.highcharts = Highcharts.charts.filter(Boolean).map(c => c.series.map(s =>
+      ({name: s.name, data: s.data.map(p => ({x: p.x, y: p.y, name: p.name, category: p.category}))}))); } catch (e) {}
+  try { if (window.vegaEmbed || window.VEGA_DEBUG) out.vega = Object.keys(window.VEGA_DEBUG || {}); } catch (e) {}
+  try { const d3 = []; document.querySelectorAll('svg *').forEach(el => { if (el.__data__ !== undefined && d3.length < 400) d3.push(el.__data__); });
+    if (d3.length) out.d3 = d3; } catch (e) {}
+  try { const attrs = []; document.querySelectorAll('*').forEach(el => { for (const a of el.attributes || [])
+      if (a.name.startsWith('data-') || a.name === 'aria-label' || a.name === 'title') if (attrs.length < 600) attrs.push([el.tagName, a.name, a.value.slice(0, 200)]); });
+    out.attrs = attrs; } catch (e) {}
+  try { out.globals = Object.keys(window).filter(k => !(k in document.createElement('iframe').contentWindow || {})).slice(0, 80); } catch (e) {}
+  return out; })();
