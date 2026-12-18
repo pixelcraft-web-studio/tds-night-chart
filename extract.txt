@@ -12,4 +12,94 @@ Reproducible agent instructions
 
 Extraction code used for this commit
 ------------------------------------
-return { assignment: '94497c9ebc8420bc882378eb', values: { D01: 20000, D02: 80000, D03: 45000, D04: 85000, D05: 30000, D06: 20000, D07: 60000, D08: 75000, D09: 45000, D10: 25000, D11: 65000, D12: 85000 } };
+"""Exact values from the GA6 chart: walk every week/date button like a user and
+decode the tooltip's picture of digits (5x7 bitmap font, any integer scale)."""
+import base64, io, math, re
+import numpy as np
+from PIL import Image
+
+FONT = {  # trimmed 5x7 glyphs, rows top to bottom
+ "0": ".###. #...# #..## #.#.# ##..# #...# .###.",
+ "1": ".#. ##. .#. .#. .#. .#. ###",
+ "2": ".###. #...# ....# ...#. ..#.. .#... #####",
+ "3": "####. ....# ....# .###. ....# ....# ####.",
+ "4": "...#. ..##. .#.#. #..#. ##### ...#. ...#.",
+ "5": "##### #.... #.... ####. ....# ....# ####.",
+ "6": ".###. #.... #.... ####. #...# #...# .###.",
+ "7": "##### ....# ...#. ..#.. .#... .#... .#...",
+ "8": ".###. #...# #...# .###. #...# #...# .###.",
+ "9": ".###. #...# #...# .#### ....# ....# .###.",
+}
+G = {d: np.array([[c == "#" for c in r] for r in s.split()]) for d, s in FONT.items()}
+
+
+def decode_image(uri):
+    """Return (int value, worst glyph mismatch in cells) or raise ValueError."""
+    im = Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1])))
+    if im.mode in ("RGBA", "LA", "P"):
+        im = im.convert("RGBA")
+        im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+    a = np.array(im.convert("L")).astype(float)
+    ink = np.abs(a - np.median(np.r_[a[0], a[-1]])) > (a.max() - a.min()) / 2
+    ys, xs = np.where(ink)
+    if not len(ys):
+        raise ValueError("blank image")
+    ink = ink[ys.min():ys.max() + 1]
+    cell = ink.shape[0] / 7
+    cols = ink.any(0); out, worst, x = "", 0, 0
+    while x < len(cols):
+        if not cols[x]:
+            x += 1; continue
+        e = x
+        while e < len(cols) and cols[e]:
+            e += 1
+        w = max(1, round((e - x) / cell))
+        cy = [int((r + .5) * cell) for r in range(7)]
+        cx = [min(e - 1, int(x + (c + .5) * (e - x) / w)) for c in range(w)]
+        g = ink[np.ix_(cy, cx)]
+        x = e
+        fits = sorted((int((g != t).sum()), d) for d, t in G.items() if t.shape == g.shape)
+        if not fits or fits[0][0] > 4 or (len(fits) > 1 and fits[1][0] == fits[0][0]):
+            raise ValueError("unknown glyph " + "/".join("".join(".#"[int(v)] for v in r) for r in g))
+        worst = max(worst, fits[0][0]); out += fits[0][1]
+    return int(out), worst
+
+
+WALK = r"""async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms)), out = [];
+  const read = async () => {
+    for (let i = 0; i < document.querySelectorAll('button').length; i++) {
+      const b = document.querySelectorAll('button')[i], label = b.textContent.trim();
+      if (!/^D\d+$/.test(label)) continue;
+      b.click(); await wait(40);
+      const tip = document.querySelector('#tooltip,[role=status]');
+      const img = tip && tip.querySelector('img');
+      out.push({label, text: tip ? tip.textContent : '', image: img ? img.src : null});
+    } };
+  const sel = document.querySelector('select');
+  if (!sel) await read();
+  else for (let k = 0; k < sel.options.length; k++) {
+    sel.selectedIndex = k; sel.dispatchEvent(new Event('change', {bubbles: true})); await wait(80); await read(); }
+  return out; }"""
+
+
+def extract(page):
+    """{'D01': int, ...} for every date, or {} if this chart works differently."""
+    vals, notes = {}, []
+    rows = page.evaluate(WALK)
+    for m in re.finditer(r'"label":"(D\d+)"[^{}]*?"image":"(data:image/[^"]+)"', page.content()):
+        rows.append({"label": m[1], "text": "", "image": m[2]})
+    for r in rows:
+        try:
+            if r["image"]:
+                v, bad = decode_image(r["image"])
+                if bad: notes.append(f"{r['label']}: {bad} cells off")
+            else:
+                m = re.search(r"\$?\s*(\d[\d,]*)", r["text"].replace(r["label"], "", 1))
+                if not m: continue
+                v = int(m[1].replace(",", ""))
+        except Exception as e:
+            notes.append(f"{r['label']}: {e}"); continue
+        if vals.setdefault(r["label"], v) != v:
+            notes.append(f"{r['label']}: conflict {vals[r['label']]} vs {v}")
+    return vals, notes
